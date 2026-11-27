@@ -277,9 +277,9 @@
 
     <div class="budget-row">
       <span class="label">预算</span>
-      <input id="budgetMin" type="number" value="2000" placeholder="最低" />
+      <input id="budgetMin" type="number" placeholder="最低" />
       <span class="hint">—</span>
-      <input id="budgetMax" type="number" value="8000" placeholder="最高" />
+      <input id="budgetMax" type="number" placeholder="最高" />
       <span class="hint">元（可留空）</span>
     </div>
 
@@ -374,6 +374,7 @@ function detectCategory(force = false) {
   });
   if (!best) best = META.categories[0];
   if (force || !currentCategory || best.key !== currentCategory.key) {
+    const prevKey = currentCategory ? currentCategory.key : null;
     currentCategory = best;
     care.clear(); ignore.clear();
     const pref = DEFAULT_PREFS[best.key] || {};
@@ -383,7 +384,17 @@ function detectCategory(force = false) {
     document.querySelectorAll(".quick").forEach((b) => {
       b.classList.toggle("active", b.dataset.key === best.key);
     });
+    // 切换品类时把预算重置为该品类自己的默认区间，
+    // 避免沿用上一个品类的值（例如耳机 100-300 带到手机品类）
+    if (best.key !== prevKey) applyBudgetDefault(best);
   }
+}
+
+function applyBudgetDefault(category) {
+  const d = category && category.budget_default;
+  if (!d) return;
+  $("#budgetMin").value = d[0];
+  $("#budgetMax").value = d[1];
 }
 
 function renderDimChips() {

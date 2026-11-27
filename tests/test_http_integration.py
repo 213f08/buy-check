@@ -100,7 +100,7 @@ class TestHTTPIntegration(unittest.TestCase):
         data = json.loads(body.decode("utf-8"))
         self.assertEqual(status, 200)
         self.assertEqual(data["meta"]["mock"], True)
-        self.assertEqual(len(data["matrix"]), 3)
+        self.assertGreaterEqual(len(data["matrix"]), 3)
         self.assertEqual(data["evidence"], [])
 
     def test_advise_off_topic_400(self):

@@ -54,11 +54,11 @@ class TestIrrelevantQueries(unittest.TestCase):
     def test_inverted_budget_falls_back(self):
         result = advise("二手相机", 8000, 3000, ["price"], [])
         self.assertTrue(result["budget"]["note"])
-        self.assertEqual(len(result["matrix"]), 3)
+        self.assertGreaterEqual(len(result["matrix"]), 3)
 
     def test_zero_budget_means_no_filter(self):
         result = advise("二手相机", 0, 0, ["price"], [])
-        self.assertEqual(len(result["matrix"]), 3)
+        self.assertGreaterEqual(len(result["matrix"]), 3)
         self.assertEqual(result["budget"]["note"], "")
 
 
@@ -127,7 +127,8 @@ class TestCatalogCoverage(unittest.TestCase):
                 low_p, high_p = cat["price_plausible"]
                 self.assertTrue(0 < low_p < high_p)
 
-                self.assertEqual(len(cat["models"]), 3)
+                # 每个品类至少 3 款机型，且都落在合理价格区间内
+                self.assertGreaterEqual(len(cat["models"]), 3)
                 for model in cat["models"]:
                     self.assertNotIn(model["id"], seen_ids)
                     self.assertNotIn(model["name"], seen_names)
@@ -149,6 +150,21 @@ class TestCatalogCoverage(unittest.TestCase):
             model_names = {m["name"] for m in cat["models"]}
             for pooled in cat.get("discover_pool", []):
                 self.assertNotIn(pooled["name"], model_names)
+
+    def test_budget_default_present_and_sane(self):
+        """每个品类都要有默认预算，且区间合理、能覆盖到自家机型。"""
+        for key, cat in CATEGORIES.items():
+            with self.subTest(category=key):
+                default = cat.get("budget_default")
+                self.assertIsNotNone(default, f"{key} 缺少 budget_default")
+                lo, hi = default
+                self.assertTrue(0 < lo < hi, f"{key} budget_default 区间非法")
+                # 默认预算至少要能覆盖到一款机型，否则用户一进来就是发现模式
+                covered = [
+                    m for m in cat["models"]
+                    if m["price_used"][0] <= hi and m["price_used"][1] >= lo
+                ]
+                self.assertTrue(covered, f"{key} 的默认预算 {default} 覆盖不到任何机型")
 
 
 if __name__ == "__main__":

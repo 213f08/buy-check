@@ -75,6 +75,7 @@ def meta() -> dict:
                 "key": key,
                 "name": cat["name"],
                 "keywords": cat["keywords"],
+                "budget_default": cat.get("budget_default") or [],
                 "dimensions": [
                     {"key": dim, "label": DIMENSION_LABELS[dim]}
                     for dim in cat["dimensions"]
