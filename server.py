@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from backend.app.advisor import advise, apply_live_prices  # noqa: E402
 from backend.app.catalog import CATEGORIES, DIMENSION_LABELS  # noqa: E402
+from backend.app.discovery import build_discovery_report, discover_candidates  # noqa: E402
 from backend.app.free_search import build_search_query, organize_items, sort_items  # noqa: E402
 from backend.app.hardening import SlidingWindowRateLimiter  # noqa: E402
 from backend.app.quota import DailyQuota  # noqa: E402
@@ -98,12 +99,14 @@ def run_advise(payload: dict) -> dict:
 
     budget_min = to_int(payload.get("budget_min"))
     budget_max = to_int(payload.get("budget_max"))
+    care = payload.get("care") or []
+    ignore = payload.get("ignore") or []
     result = advise(
         query=query,
         budget_min=budget_min,
         budget_max=budget_max,
-        care=payload.get("care") or [],
-        ignore=payload.get("ignore") or [],
+        care=care,
+        ignore=ignore,
     )
 
     # ---- 实时行情证据（Live 模式）：额度守卫 -> 检索 -> 线索价反哺 -> 降级 ----
@@ -137,7 +140,83 @@ def run_advise(payload: dict) -> dict:
         "search_error": search_error,
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
     })
+
+    # ---- 发现模式：精选库覆盖不到预算时，主动搜「这个价位能买到什么」----
+    # 判定依据是后端重判后的预算内机型数（apply_live_prices 已更新 note）。
+    if (not client.mock and result.get("budget", {}).get("note")
+            and (budget_min or budget_max) and quota.can_spend(1)):
+        try:
+            discovered = run_discovery(
+                query=query,
+                category_key=result["category"]["key"],
+                budget_min=budget_min,
+                budget_max=budget_max,
+                care=care,
+                ignore=ignore,
+            )
+            if discovered and discovered.get("matrix"):
+                discovered["meta"].update({
+                    "mode": client.mode,
+                    "auth": client.auth,
+                    "searches": searches + 1,
+                    "quota_used": quota.used_today(),
+                    "quota_limit": quota.limit,
+                    "generated_at": result["meta"]["generated_at"],
+                })
+                return discovered
+        except Exception as exc:  # noqa: BLE001 - 发现失败不影响精选报告
+            result["meta"]["discovery_error"] = str(exc)[:200]
+
     return result
+
+
+def run_discovery(query: str, category_key: str, budget_min: int | None,
+                  budget_max: int | None, care: list, ignore: list) -> dict | None:
+    """搜索发现：检索该品类 + 预算对应的真实机型与价格，组织成决策卡结构。"""
+    category = CATEGORIES[category_key]
+    # 检索词带上预算，让搜索聚焦到这个价位
+    span = ""
+    if budget_min and budget_max:
+        span = f"{budget_min}-{budget_max}元"
+    elif budget_max:
+        span = f"{budget_max}元以内"
+    elif budget_min:
+        span = f"{budget_min}元以上"
+    search_q = f"{span} {category['name']} 二手 推荐 价格".strip()
+
+    key = SearchCache.key(f"discover::{search_q}")
+    cached = search_cache.get(key)
+    if cached is None:
+        pages = client.search(search_q, cnt=10)
+        search_cache.put(key, pages)
+        quota.record(1)
+    else:
+        pages = cached
+
+    items = [
+        {
+            "title": p.title, "url": p.url, "site": p.site,
+            "date": p.date, "passage": p.passage[:600],
+        }
+        for p in pages
+    ]
+    candidates = discover_candidates(
+        items, budget_min, budget_max,
+        plausible=tuple(category["price_plausible"]),
+    )
+    if not candidates:
+        return None
+    return build_discovery_report(
+        category_name=category["name"],
+        category_key=category_key,
+        query=query,
+        candidates=candidates,
+        price_min=budget_min,
+        price_max=budget_max,
+        care=care,
+        ignore=ignore,
+        dimension_labels=DIMENSION_LABELS,
+    )
 
 
 def run_search(payload: dict) -> dict:

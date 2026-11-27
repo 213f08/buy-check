@@ -481,6 +481,7 @@ async function runAdvise() {
 
 function renderReport(data) {
   const r = data;
+  if (r.discovery) { renderDiscoveryReport(r); return; }
   const date = r.meta.generated_at || new Date().toLocaleString("zh-CN");
   const html = `
     <div class="report-head">
@@ -583,6 +584,99 @@ function renderReport(data) {
   $("#report").innerHTML = html;
   $("#copyReport").addEventListener("click", copyReport);
   $("#printReport").addEventListener("click", () => window.print());
+}
+
+// 发现模式：精选库覆盖不到预算时，用搜索结果组织成同构的五张卡
+function renderDiscoveryReport(r) {
+  const date = r.meta.generated_at || new Date().toLocaleString("zh-CN");
+  const buckets = r.buckets || [];
+  const html = `
+    <div class="report-head">
+      <div>
+        <div class="eyebrow">DISCOVERY REPORT</div>
+        <h2>${esc(r.category.name)} · 发现报告</h2>
+      </div>
+      <div class="report-meta">
+        报告时间 ${esc(date)} · 搜到 ${r.matrix.length} 款机型<br/>
+        实时检索 ${r.meta.searches || 0} 次 · 今日额度 ${r.meta.quota_used}/${r.meta.quota_limit}<br/>
+        <span class="mode-badge">发现模式 · 不打分</span>
+      </div>
+    </div>
+
+    <section class="card positioning">
+      <div class="card-index">01 / 定位</div>
+      <h3>${esc(r.category.positioning)}</h3>
+      ${r.category.positioning_note ? `<div class="positioning-note">${esc(r.category.positioning_note)}</div>` : ""}
+      <div class="fit-grid">
+        <div class="fit yes"><b>适合谁</b><p>${esc(r.category.suitable)}</p></div>
+        <div class="fit no"><b>不适合谁</b><p>${esc(r.category.unsuitable)}</p></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-index">02 / 型号矩阵</div>
+      <table class="matrix">
+        <thead><tr><th>型号</th><th>搜到价带</th><th>来源数</th><th>说明</th></tr></thead>
+        <tbody>
+          ${r.matrix.map((m) => `
+            <tr>
+              <td><span class="model-name">${esc(m.name)}</span></td>
+              <td>¥${num(m.price_eff[0])}–${num(m.price_eff[1])}</td>
+              <td>${m.source_count || 1} 条</td>
+              <td class="muted">无参数，不参与评分</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+      <div class="market-note">这些机型由搜索发现，缺少重量/评分/通病等参数，因此只列价格与来源，不做综合排名。</div>
+    </section>
+
+    <section class="card">
+      <div class="card-index">03 / 行情与来源</div>
+      ${r.market.map((m) => `
+        <div class="price-row">
+          <div class="price-name">${esc(m.name)}<span class="budget-pill ${m.budget_status === "预算内" ? "" : (m.budget_status === "略超预算" ? "over" : "low")}">${esc(m.budget_status)}</span></div>
+          <div class="price-track"><div class="price-range" style="left:0%;width:100%"></div></div>
+          <div class="price-label">¥${num(m.eff_low)}–${num(m.eff_high)}
+            <em>中位 ¥${num(m.live.median)} · ${m.live.count} 条来源</em>
+          </div>
+        </div>`).join("")}
+      <div class="market-note">${esc(r.avoidance.market_note)}</div>
+    </section>
+
+    <section class="card">
+      <div class="card-index">04 / 避雷与验机</div>
+      <div class="inspection">
+        <h4>这个价位段的验机清单</h4>
+        <ol>${r.avoidance.inspection.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-index">05 / 价格分档</div>
+      <div class="recs" style="grid-template-columns: repeat(${Math.max(1, Math.min(3, buckets.length))}, 1fr)">
+        ${buckets.map((b) => `
+          <div class="rec">
+            <div class="rec-label">${esc(b.label)}</div>
+            <div class="rec-price">¥${num(b.range[0])}–${num(b.range[1])}</div>
+            <p>${b.models.map(esc).join("、")}</p>
+          </div>`).join("")}
+      </div>
+      <div class="why-not">
+        <h4>怎么用这份报告</h4>
+        <ul>
+          <li>先按价格档锁定 2–3 款候选，再点开来源链接核对原文与日期。</li>
+          <li>价格随成色、配件、平台波动，低得离谱的链接优先怀疑翻新或缺件。</li>
+          <li>需要参数对比（重量/评分/通病）请切回「决策卡模式」，那里有精选库。</li>
+        </ul>
+      </div>
+    </section>
+
+    <div class="footnote">
+      ${esc(r.meta.data_note)}<br/>
+      本报告由「买前尽调」发现模式生成：搜索负责找机型与行情，取舍留给你。
+    </div>
+  `;
+  $("#report").innerHTML = html;
 }
 
 function renderMarket(market) {
