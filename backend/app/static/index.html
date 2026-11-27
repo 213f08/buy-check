@@ -490,11 +490,18 @@ async function runAdvise() {
   }
 }
 
+// 行情快照状态：让用户知道这次价格是什么时候抓的、有没有走缓存
+function snapshotLine(s) {
+  if (!s || !s.cached) return "";
+  const ttl = s.ttl_hours >= 168 ? "每周" : (s.ttl_hours >= 24 ? "每天" : `${s.ttl_hours} 小时`);
+  const age = s.newest_age_hours == null ? "" : ` · 最新 ${s.newest_age_hours}h 前`;
+  return `行情快照 ${s.cached} 款（${ttl}刷新${age}）${s.stale ? ` · ${s.stale} 款待刷新` : ""}<br/>`;
+}
+
 function renderReport(data) {
   const r = data;
   if (r.discovery) { renderDiscoveryReport(r); return; }
-  const date = r.meta.generated_at || new Date().toLocaleString("zh-CN");
-  const html = `
+  const date = r.meta.generated_at || new Date().toLocaleString("zh-CN");  const html = `
     <div class="report-head">
       <div>
         <div class="eyebrow">PURCHASE DUE DILIGENCE</div>
@@ -503,6 +510,7 @@ function renderReport(data) {
       <div class="report-meta">
         报告时间 ${esc(date)} · 覆盖 ${r.matrix.length} 款机型<br/>
         ${r.meta.mode === "live" ? `实时检索 ${r.meta.searches || 0} 次 · 今日额度 ${r.meta.quota_used}/${r.meta.quota_limit}${r.meta.live_market_applied ? ` · ${r.meta.live_market_applied} 款按实时线索修正打分` : ""}<br/>` : ""}
+        ${snapshotLine(r.meta.price_snapshot)}
         <span class="mode-badge">${r.meta.mode === "mock" ? "MOCK 演示数据" : "LIVE 元宝搜索"}</span>
       </div>
     </div>

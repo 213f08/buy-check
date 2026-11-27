@@ -28,6 +28,7 @@ from backend.app.catalog import CATEGORIES, DIMENSION_LABELS  # noqa: E402
 from backend.app.discovery import build_discovery_report, discover_candidates  # noqa: E402
 from backend.app.free_search import build_search_query, organize_items, sort_items  # noqa: E402
 from backend.app.hardening import SlidingWindowRateLimiter  # noqa: E402
+from backend.app.price_store import PriceStore  # noqa: E402
 from backend.app.quota import DailyQuota  # noqa: E402
 from backend.app.research import SearchCache, collect_price_evidence  # noqa: E402
 from backend.app.yuanbao_client import YuanbaoSearchClient, snap_cnt  # noqa: E402
@@ -61,6 +62,11 @@ quota = DailyQuota(
     limit=int(os.getenv("DAILY_LIMIT", "60")),
 )
 search_cache = SearchCache(ttl_seconds=int(os.getenv("CACHE_TTL", "3600")))
+# 价格快照：落盘缓存，默认 24 小时刷新一次（PRICE_TTL_HOURS=168 即每周）
+price_store = PriceStore(
+    ROOT / "data" / "price_cache.json",
+    ttl_hours=float(os.getenv("PRICE_TTL_HOURS", "24")),
+)
 rate_limiter = SlidingWindowRateLimiter(
     max_requests=int(os.getenv("RATE_LIMIT_PER_MIN", "20")),
     window_seconds=60.0,
@@ -110,25 +116,44 @@ def run_advise(payload: dict) -> dict:
         ignore=ignore,
     )
 
-    # ---- 实时行情证据（Live 模式）：额度守卫 -> 检索 -> 线索价反哺 -> 降级 ----
+    # ---- 实时行情证据（Live 模式）：快照优先 -> 只搜过期机型 -> 线索价反哺 ----
     searches = 0
     evidence: list[dict] = []
     quota_exceeded = False
     search_error = None
+    snapshot_info: dict = {}
     if not client.mock:
-        needed = len(result["models"])
-        if quota.can_spend(needed):
+        model_ids = [m.get("id") or m["name"] for m in result["models"]]
+        # 先看快照：未过期的机型不用再搜，额度按 TTL 摊销
+        stale_ids = price_store.stale_ids(model_ids)
+        snapshot_info = price_store.snapshot(model_ids)
+        needed = len(stale_ids)
+        if needed == 0:
+            # 全部命中快照，零额度消耗
             evidence, searches = collect_price_evidence(
-                result["models"], client, cache=search_cache
+                result["models"], client, cache=search_cache, store=price_store
+            )
+            apply_live_prices(result, evidence, budget_min, budget_max)
+        elif quota.can_spend(needed):
+            evidence, searches = collect_price_evidence(
+                result["models"], client, cache=search_cache, store=price_store
             )
             quota.record(searches)
             has_items = any(e.get("items") for e in evidence)
             if searches > 0 and not has_items:
-                search_error = "实时检索暂不可用（请检查密钥/网络），本报告基于精选数据生成。"
-            # 线索价反哺：可信价格带修正打分基准与预算判定
+                search_error = "实时检索暂不可用（请检查密钥/网络），本报告基于已缓存行情生成。"
+            # 先反哺（写入 live_band），再把可信价格写回快照
             apply_live_prices(result, evidence, budget_min, budget_max)
+            _save_price_snapshot(result, evidence)
         else:
+            # 额度不足：继续用过期快照，而不是退回静态精选价
             quota_exceeded = True
+            if snapshot_info.get("cached"):
+                evidence, searches = collect_price_evidence(
+                    result["models"], client, cache=search_cache, store=price_store
+                )
+                apply_live_prices(result, evidence, budget_min, budget_max)
+                search_error = "今日实时检索额度已用完，行情来自上次缓存（见下方数据日期）。"
 
     result["evidence"] = evidence
     result["meta"].update({
@@ -139,6 +164,7 @@ def run_advise(payload: dict) -> dict:
         "quota_limit": quota.limit,
         "quota_exceeded": quota_exceeded,
         "search_error": search_error,
+        "price_snapshot": snapshot_info,
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
     })
 
@@ -169,6 +195,38 @@ def run_advise(payload: dict) -> dict:
             result["meta"]["discovery_error"] = str(exc)[:200]
 
     return result
+
+
+def _save_price_snapshot(result: dict, evidence: list[dict]) -> None:
+    """把本次检索到的可信价格带写进快照，供 TTL 内复用。
+
+    只写入「本次真检索过、且抽到了价格带」的机型：
+    - 快照命中的条目不再重复写（省一次覆盖）；
+    - 抽不到价格的机型也不写，否则空结果会被当成新鲜缓存，TTL 内不再重试。
+    """
+    by_name = {e.get("model"): e for e in evidence or []}
+    for model in result.get("models", []):
+        entry = by_name.get(model["name"]) or {}
+        if entry.get("snapshot_band") is not None or not entry.get("items"):
+            continue  # 快照命中或本次没搜到内容，都不写
+        band = model.get("live_band")
+        if not band:
+            continue  # 没抽到价格：不缓存，下次请求继续重试
+        sources = [
+            {
+                "value": c.get("value"),
+                "site": c.get("site", ""),
+                "date": c.get("date", ""),
+                "url": c.get("url", ""),
+            }
+            for c in (model.get("live_prices") or [])
+        ]
+        price_store.put(
+            model.get("id") or model["name"],
+            band,
+            sources,
+            model_name=model["name"],
+        )
 
 
 def run_discovery(query: str, category_key: str, budget_min: int | None,

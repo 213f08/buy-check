@@ -330,7 +330,11 @@ def advise(
 
 def apply_live_prices(result: dict, evidence: list[dict],
                       budget_min: int | None, budget_max: int | None) -> dict:
-    """把实时线索价反哺进报告：可信价格带修正打分基准与预算判定。"""
+    """把实时线索价反哺进报告：可信价格带修正打分基准与预算判定。
+
+    evidence 里可能带 snapshot_band（来自价格快照，未重新检索）：
+    这类条目直接复用快照价格带，不再从 items 重新抽取。
+    """
     category = CATEGORIES[result["category"]["key"]]
     dims = [d["key"] for d in result["category"]["dimensions"]]
     care = result["weights"]["care"]
@@ -339,8 +343,25 @@ def apply_live_prices(result: dict, evidence: list[dict],
 
     evidence_by_model = {e["model"]: e for e in evidence or []}
     live_applied = 0
+    from_snapshot = 0
     for model in result["models"]:
-        entry = evidence_by_model.get(model["name"])
+        entry = evidence_by_model.get(model["name"]) or {}
+        # 快照命中：直接复用上次的价格带，省一次抽取与一次检索
+        snap_band = entry.get("snapshot_band")
+        if snap_band is not None:
+            model["live_prices"] = []
+            model["live_band"] = snap_band
+            model["price_snapshot_age_hours"] = entry.get("cache_age_hours")
+            model["price_sources"] = entry.get("snapshot_sources", [])
+            if snap_band.get("reliable"):
+                model["mid_price"] = float(snap_band["median"])
+                model["price_source"] = "snapshot"
+                live_applied += 1
+                from_snapshot += 1
+            else:
+                model["price_source"] = model.get("price_source", "curated")
+            continue
+
         # 跨型号隔离：其他所有型号（含发现池）的别名都视为「别人家」
         others = set()
         for m in category["models"]:
@@ -353,7 +374,7 @@ def apply_live_prices(result: dict, evidence: list[dict],
                 others.add(_norm(pooled["name"]))
                 others.update(_norm(a) for a in pooled.get("aliases", []))
         clues = extract_live_prices(
-            model, (entry or {}).get("items", []), plausible, other_aliases=others
+            model, entry.get("items", []), plausible, other_aliases=others
         )
         band = summarize_clues(clues)
         model["live_prices"] = clues
@@ -374,6 +395,7 @@ def apply_live_prices(result: dict, evidence: list[dict],
     result["matrix"] = _matrix_rows(result["models"], ranked[0])
     result["market"] = _market_rows(result["models"], budget_min, budget_max)
     result["meta"]["live_market_applied"] = live_applied
+    result["meta"]["from_snapshot"] = from_snapshot
 
     # 实时价修正后重新判定预算：修正后的价带可能落入/离开预算区间
     # （首轮筛选用的是精选价，若此处不重判，会出现「提示无匹配但实际有匹配」）
