@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from backend.app.advisor import advise, apply_live_prices  # noqa: E402
 from backend.app.catalog import CATEGORIES, DIMENSION_LABELS  # noqa: E402
-from backend.app.free_search import organize_items, sort_items  # noqa: E402
+from backend.app.free_search import build_search_query, organize_items, sort_items  # noqa: E402
 from backend.app.hardening import SlidingWindowRateLimiter  # noqa: E402
 from backend.app.quota import DailyQuota  # noqa: E402
 from backend.app.research import SearchCache, collect_price_evidence  # noqa: E402
@@ -177,11 +177,14 @@ def run_search(payload: dict) -> dict:
     key = f"free::{query}::{cnt}"
     cached = search_cache.get(search_cache.key(key))
     if cached is None:
-        pages = client.search(query, cnt=cnt)
+        # 自动补价格意图词，提高命中行情页的比例；原查询照常回显给前端
+        effective = build_search_query(query)
+        pages = client.search(effective, cnt=cnt)
         searches = 1
         search_cache.put(search_cache.key(key), pages)
         quota.record(1)
     else:
+        effective = query
         pages = cached
         searches = 0
 
@@ -194,9 +197,12 @@ def run_search(payload: dict) -> dict:
     ]
     organized = organize_items(items, price_min, price_max)
     hits = sum(1 for it in organized if it["price_hit"] is True)
+    foreign_count = sum(1 for it in organized if it.get("foreign"))
     return {
         "query": query, "price_min": price_min, "price_max": price_max,
         "items": organized, "total": len(organized), "hits": hits,
+        "foreign_count": foreign_count,
+        "effective_query": effective if effective != query else None,
         "mock": False, "searches": searches, "cached": cached is not None,
         "usage": {"searches": searches, "quota_used": quota.used_today(), "quota_limit": quota.limit},
     }
