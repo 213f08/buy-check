@@ -264,19 +264,20 @@ def advise(
     category = CATEGORIES[category_key]
     dims = category["dimensions"]
 
-    models = [_model_dict(m, category) for m in category["models"]]
-    total_models = len(models)
-
-    # ---- 预算筛选（首轮：按精选价带；实时价修正后 apply_live_prices 会再筛一次）----
-    selected = _select_by_budget(models, budget_min, budget_max)
-    selected_count = len(selected)
-    if not selected:
-        selected = models
-    models = selected
-
-    for model in models:
+    models_all = [_model_dict(m, category) for m in category["models"]]
+    total_models = len(models_all)
+    for model in models_all:
         model["mid_price"] = (model["price_used"][0] + model["price_used"][1]) / 2
         model["price_source"] = "curated"
+
+    # ---- 预算筛选（首轮：按精选价带；实时价修正后 apply_live_prices 会再筛一次）----
+    # selected 里的元素与 models_all 共享同一批 dict 对象：后续实时价修正写回时，
+    # 两边都能看到 live_band，前端从全量重筛时数据才是完整的。
+    selected = _select_by_budget(models_all, budget_min, budget_max)
+    selected_count = len(selected)
+    if not selected:
+        selected = list(models_all)
+    models = selected
 
     _score(models, dims, care, ignore)
     ranked = sorted(models, key=lambda m: m["score"], reverse=True)
@@ -304,6 +305,8 @@ def advise(
             "note": _budget_note(selected_count, budget_min, budget_max),
         },
         "models": models,
+        # 全量机型：前端调整预算时据此重筛，避免「先窄后宽」丢机型
+        "models_all": models_all,
         "matrix": _matrix_rows(models, primary),
         "market": _market_rows(models, budget_min, budget_max),
         "avoidance": {

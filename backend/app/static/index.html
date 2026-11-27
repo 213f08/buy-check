@@ -645,8 +645,11 @@ function clientRescore() {
     if (minB && hi < minB) return false;
     return true;
   };
-  const visible = r.models.filter(inBudget);
-  if (!visible.length) return; // 全部超出预算时保留原报告
+  // 从全量机型重筛：后端返回的 models 已被首轮预算筛过，
+  // 若只在其中过滤，先窄后宽时被筛掉的机型永远回不来。
+  const pool = (r.models_all && r.models_all.length) ? r.models_all : r.models;
+  let visible = pool.filter(inBudget);
+  if (!visible.length) visible = pool; // 全部超出预算时退回全量，避免空报告
 
   // 有效基准价：可信实时线索用中位价，否则精选参考价
   visible.forEach((m) => {
