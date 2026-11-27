@@ -166,11 +166,51 @@ def _recommend(models: list[dict], dims: list[str], care: list[str], ignore: lis
     return recommendations, why_not
 
 
+def _select_by_budget(models: list[dict], budget_min: int | None,
+                      budget_max: int | None) -> list[dict]:
+    """按有效价带（可信实时线索优先）筛选预算内的机型。"""
+    selected = []
+    for model in models:
+        low, high = _effective_range(model)
+        if budget_max and low > budget_max:
+            continue
+        if budget_min and high < budget_min:
+            continue
+        selected.append(model)
+    return selected
+
+
+def _budget_note(selected_count: int, budget_min: int | None,
+                 budget_max: int | None) -> str:
+    if selected_count or not (budget_min or budget_max):
+        return ""
+    return "预算内没有完全匹配的机型，以下为相邻价位参考。"
+
+
+def _positioning_note(selected_count: int, total: int, budget_min: int | None,
+                      budget_max: int | None) -> str:
+    """定位卡的预算标注：品类价带是固定文案，这里补一句本次预算的覆盖情况。"""
+    if not (budget_min or budget_max):
+        return ""
+    if budget_min and budget_max:
+        span = f"你设的预算 ¥{budget_min:,}–{budget_max:,}"
+    elif budget_min:
+        span = f"你设的预算下限 ¥{budget_min:,}"
+    else:
+        span = f"你设的预算上限 ¥{budget_max:,}"
+    if selected_count:
+        return f"{span}：本次 {selected_count}/{total} 款机型落在该区间。"
+    return f"{span}：本档没有机型完全落在该区间，以下按相邻价位给参考。"
+
+
 def _matrix_rows(models: list[dict], primary: dict) -> list[dict]:
     return [
         {
             "name": m["name"],
             "price_used": m["price_used"],
+            # 展示用价带：与行情卡、预算判定同源（可信实时线索优先）
+            "price_eff": [round(v) for v in _effective_range(m)],
+            "price_source": m.get("price_source", "curated"),
             "weight_g": m["weight_g"],
             "score": m["score"],
             "cons": m["cons"][0],
@@ -187,6 +227,10 @@ def _market_rows(models: list[dict], budget_min: int | None, budget_max: int | N
         mid = model["mid_price"]
         eff_low, eff_high = _effective_range(model)
         live = model.get("live_band")
+        # 折价率下限保护：实时二手价高于当年新品时，折价为 0 而不是负数
+        depreciation = 0.0
+        if model["price_new"]:
+            depreciation = round(max(0.0, 1 - mid / model["price_new"]), 2)
         rows.append({
             "name": model["name"],
             "used_low": model["price_used"][0],
@@ -194,7 +238,7 @@ def _market_rows(models: list[dict], budget_min: int | None, budget_max: int | N
             "eff_low": eff_low,
             "eff_high": eff_high,
             "new_price": model["price_new"],
-            "depreciation": round(1 - mid / model["price_new"], 2) if model["price_new"] else 0,
+            "depreciation": depreciation,
             "budget_status": _budget_status([eff_low, eff_high], budget_min, budget_max),
             "price_source": model.get("price_source", "curated"),
             "live": live,
@@ -221,20 +265,13 @@ def advise(
     dims = category["dimensions"]
 
     models = [_model_dict(m, category) for m in category["models"]]
+    total_models = len(models)
 
-    # ---- 预算筛选 ----
-    budget_note = ""
-    selected = []
-    for model in models:
-        low, high = model["price_used"]
-        if budget_max and low > budget_max:
-            continue
-        if budget_min and high < budget_min:
-            continue
-        selected.append(model)
+    # ---- 预算筛选（首轮：按精选价带；实时价修正后 apply_live_prices 会再筛一次）----
+    selected = _select_by_budget(models, budget_min, budget_max)
+    selected_count = len(selected)
     if not selected:
         selected = models
-        budget_note = "预算内没有完全匹配的机型，以下为相邻价位参考。"
     models = selected
 
     for model in models:
@@ -252,13 +289,20 @@ def advise(
             "key": category_key,
             "name": category["name"],
             "positioning": category["positioning"],
+            "positioning_note": _positioning_note(
+                selected_count, total_models, budget_min, budget_max
+            ),
             "suitable": category["suitable"],
             "unsuitable": category["unsuitable"],
             "dimensions": [
                 {"key": d, "label": DIMENSION_LABELS[d]} for d in dims
             ],
         },
-        "budget": {"min": budget_min, "max": budget_max, "note": budget_note},
+        "budget": {
+            "min": budget_min,
+            "max": budget_max,
+            "note": _budget_note(selected_count, budget_min, budget_max),
+        },
         "models": models,
         "matrix": _matrix_rows(models, primary),
         "market": _market_rows(models, budget_min, budget_max),
@@ -273,7 +317,11 @@ def advise(
         "recommendations": recommendations,
         "why_not": why_not,
         "weights": {"care": care, "ignore": ignore},
-        "meta": {"mock": True, "data_note": "演示数据：价格为示意，实际以实时检索与面交验机为准。"},
+        "meta": {
+            "mock": True,
+            "data_note": "演示数据：价格为示意，实际以实时检索与面交验机为准。",
+            "total_models": total_models,
+        },
     }
 
 
@@ -323,6 +371,16 @@ def apply_live_prices(result: dict, evidence: list[dict],
     result["matrix"] = _matrix_rows(result["models"], ranked[0])
     result["market"] = _market_rows(result["models"], budget_min, budget_max)
     result["meta"]["live_market_applied"] = live_applied
+
+    # 实时价修正后重新判定预算：修正后的价带可能落入/离开预算区间
+    # （首轮筛选用的是精选价，若此处不重判，会出现「提示无匹配但实际有匹配」）
+    total_models = len(CATEGORIES[result["category"]["key"]]["models"])
+    rescored = _select_by_budget(result["models"], budget_min, budget_max)
+    in_budget_count = len(rescored)
+    result["budget"]["note"] = _budget_note(in_budget_count, budget_min, budget_max)
+    result["category"]["positioning_note"] = _positioning_note(
+        in_budget_count, total_models, budget_min, budget_max
+    )
     return result
 
 

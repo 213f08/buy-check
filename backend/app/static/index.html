@@ -124,6 +124,11 @@
   .fit.yes b { color: #86efac; }
   .fit.no b { color: #fca5a5; }
   .fit p { margin-top: 4px; font-size: 13px; color: #d0d5dd; }
+  .positioning-note {
+    display: inline-block; margin-top: 12px; padding: 7px 12px;
+    background: rgba(251,191,36,.14); border: 1px solid rgba(251,191,36,.35);
+    border-radius: 8px; color: #fde68a; font-size: 12.5px; line-height: 1.6;
+  }
 
   table.matrix { width: 100%; border-collapse: collapse; margin-top: 6px; }
   table.matrix th { text-align: left; font-size: 11.5px; color: var(--muted); font-weight: 600; padding: 9px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -132,6 +137,7 @@
   table.matrix tr.primary td { background: #fffbeb; }
   .model-name { font-weight: 700; }
   .tag { display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700; background: var(--amber-bg); color: var(--amber); margin-left: 6px; }
+  .tag-live { background: rgba(217,119,6,.14); color: #b45309; }
   .muted { color: var(--muted); }
 
   .price-row { display: grid; grid-template-columns: 150px 1fr 250px; gap: 12px; align-items: center; padding: 12px 0; border-bottom: 1px dashed var(--line); }
@@ -491,6 +497,7 @@ function renderReport(data) {
     <section class="card positioning">
       <div class="card-index">01 / 定位</div>
       <h3>${esc(r.category.positioning)}</h3>
+      ${r.category.positioning_note ? `<div class="positioning-note">${esc(r.category.positioning_note)}</div>` : ""}
       <div class="fit-grid">
         <div class="fit yes"><b>适合谁</b><p>${esc(r.category.suitable)}</p></div>
         <div class="fit no"><b>不适合谁</b><p>${esc(r.category.unsuitable)}</p></div>
@@ -502,14 +509,19 @@ function renderReport(data) {
       <table class="matrix">
         <thead><tr><th>型号</th><th>二手价带</th><th>重量</th><th>综合分</th><th>一句话缺点</th></tr></thead>
         <tbody>
-          ${r.matrix.map((m) => `
+          ${r.matrix.map((m) => {
+            const lo = (m.price_eff && m.price_eff[0]) ?? m.price_used[0];
+            const hi = (m.price_eff && m.price_eff[1]) ?? m.price_used[1];
+            const liveTag = m.price_source === "live" ? '<span class="tag tag-live">实时修正</span>' : "";
+            return `
             <tr class="${m.is_primary ? "primary" : ""}">
               <td><span class="model-name">${esc(m.name)}</span>${m.is_primary ? '<span class="tag">首选</span>' : ""}</td>
-              <td>¥${num(m.price_used[0])}–${num(m.price_used[1])}</td>
+              <td>¥${num(lo)}–${num(hi)}${liveTag}</td>
               <td>${m.weight_g} g</td>
               <td><b>${m.score}</b> / 10</td>
               <td class="muted">${esc(m.cons)}</td>
-            </tr>`).join("")}
+            </tr>`;
+          }).join("")}
         </tbody>
       </table>
     </section>
@@ -568,6 +580,7 @@ function renderReport(data) {
 function renderMarket(market) {
   const max = Math.max(...market.map((m) => Math.max(m.new_price, m.eff_high ?? m.used_high, m.used_high)), 1);
   return market.map((m) => {
+    // 进度条与文字标签统一用「有效价带」，避免同一行里两套价格互相矛盾
     const lo = m.eff_low ?? m.used_low;
     const hi = m.eff_high ?? m.used_high;
     const left = (lo / max) * 100;
@@ -576,12 +589,16 @@ function renderMarket(market) {
     const liveLine = m.live
       ? `实时线索 ¥${num(m.live.low)}–${num(m.live.high)} · 中位 ¥${num(m.live.median)}（${m.live.count} 条来源${m.live.reliable ? "，已参与打分" : "，仅供参考"}）`
       : "";
+    // 精选参考价与有效价带不一致时，把精选价标为参考，避免读成当前行情
+    const curatedNote = (m.price_source === "live" && (m.used_low !== lo || m.used_high !== hi))
+      ? `（精选参考 ¥${num(m.used_low)}–${num(m.used_high)}）`
+      : "";
     return `
       <div class="price-row">
         <div class="price-name">${esc(m.name)}<span class="budget-pill ${statusClass}">${esc(m.budget_status)}</span></div>
         <div class="price-track"><div class="price-range" style="left:${left}%;width:${width}%"></div></div>
-        <div class="price-label">¥${num(m.used_low)}–${num(m.used_high)} 精选参考
-          <em>当年新品 ¥${num(m.new_price)} · 折价约 ${Math.round(m.depreciation * 100)}%${m.price_source === "live" ? ' · <b class="live-flag">实时修正</b>' : ""}</em>
+        <div class="price-label">¥${num(lo)}–${num(hi)} ${m.price_source === "live" ? "实时修正" : "精选参考"}${curatedNote}
+          <em>当年新品 ¥${num(m.new_price)} · 折价约 ${Math.round(m.depreciation * 100)}%</em>
           ${liveLine ? `<em class="live-line">${esc(liveLine)}</em>` : ""}
         </div>
       </div>`;
@@ -708,7 +725,12 @@ function clientRescore() {
     return { model: m.name, text: `${m.name}：比首选${dir}，优势是「${m.pros.slice(0, 2).join("、")}」；但短板「${m.cons[0]}」会把综合分拉下来，所以在你的权重下排在后面。` };
   });
 
-  r.matrix = visible.map((m) => ({ name: m.name, price_used: m.price_used, weight_g: m.weight_g, score: m.score, cons: m.cons[0], pros: m.pros.slice(0, 2), is_primary: m.id === primary.id }));
+  r.matrix = visible.map((m) => {
+    const rel = m.live_band && m.live_band.reliable;
+    const lo = rel ? m.live_band.low : m.price_used[0];
+    const hi = rel ? m.live_band.high : m.price_used[1];
+    return { name: m.name, price_used: m.price_used, price_eff: [Math.round(lo), Math.round(hi)], price_source: rel ? "live" : "curated", weight_g: m.weight_g, score: m.score, cons: m.cons[0], pros: m.pros.slice(0, 2), is_primary: m.id === primary.id };
+  });
   r.market = visible.map((m) => {
     const rel = m.live_band && m.live_band.reliable;
     const effLo = rel ? m.live_band.low : m.price_used[0];
@@ -716,8 +738,20 @@ function clientRescore() {
     let status = "预算内";
     if (maxB && effLo > maxB) status = "略超预算";
     else if (minB && effHi < minB) status = "低于预算";
-    return { name: m.name, used_low: m.price_used[0], used_high: m.price_used[1], eff_low: effLo, eff_high: effHi, new_price: m.price_new, depreciation: Math.round((1 - m.mid_price / m.price_new) * 100) / 100, budget_status: status, price_source: rel ? "live" : "curated", live: m.live_band };
+    const dep = m.price_new ? Math.max(0, Math.round((1 - m.mid_price / m.price_new) * 100) / 100) : 0;
+    return { name: m.name, used_low: m.price_used[0], used_high: m.price_used[1], eff_low: effLo, eff_high: effHi, new_price: m.price_new, depreciation: dep, budget_status: status, price_source: rel ? "live" : "curated", live: m.live_band };
   });
+  // 预算标注同步（镜像后端 _positioning_note）
+  const totalModels = r.meta.total_models || r.matrix.length;
+  const inBudgetCount = r.market.filter((m) => m.budget_status === "预算内").length;
+  const fmtPlain = (v) => Math.round(v).toLocaleString("zh-CN");
+  let span = "";
+  if (minB && maxB) span = `你设的预算 ¥${fmtPlain(minB)}–${fmtPlain(maxB)}`;
+  else if (minB) span = `你设的预算下限 ¥${fmtPlain(minB)}`;
+  else if (maxB) span = `你设的预算上限 ¥${fmtPlain(maxB)}`;
+  if (!span) r.category.positioning_note = "";
+  else if (inBudgetCount) r.category.positioning_note = `${span}：本次 ${inBudgetCount}/${totalModels} 款机型落在该区间。`;
+  else r.category.positioning_note = `${span}：本档没有机型完全落在该区间，以下按相邻价位给参考。`;
   r.recommendations = recs;
   r.why_not = whyNot;
   r.client_rescored = true;
