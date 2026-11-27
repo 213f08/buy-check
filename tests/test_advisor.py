@@ -62,8 +62,8 @@ class TestAdvise(unittest.TestCase):
     def test_tablet(self):
         result = advise("网课平板", 2000, 3500, ["performance", "screen"], ["portability"])
         self.assertEqual(result["category"]["key"], "tablet")
-        # 2000-3500 档：MatePad 11 屏幕素质与价格综合占优
-        self.assertEqual(result["recommendations"][0]["model"]["name"], "华为 MatePad 11")
+        # 2000-3500 档：iPad Pro 2021 价格回落后，性能+屏幕权重下胜出
+        self.assertEqual(result["recommendations"][0]["model"]["name"], "iPad Pro 2021 11寸")
 
     def test_headphone(self):
         result = advise("降噪耳机", 800, 2000, ["sound", "battery"], ["build"])
