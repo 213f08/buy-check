@@ -17,3 +17,6 @@ ego/
 
 # 征文草稿（本地保留，不进公开仓库）
 blog-draft.md
+
+# CSDN 草稿变体（发布时用，不入库）
+blog-csdn.md
